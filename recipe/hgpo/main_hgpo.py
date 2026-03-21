@@ -43,8 +43,19 @@ def run_ppo(config) -> None:
 
         runtime_env = OmegaConf.merge(default_runtime_env, runtime_env_kwargs)
         ray_init_kwargs = OmegaConf.create({**ray_init_kwargs, "runtime_env": runtime_env})
-        print(f"ray init kwargs: {ray_init_kwargs}")
-        ray.init(**OmegaConf.to_container(ray_init_kwargs))
+        ray_init_dict = OmegaConf.to_container(ray_init_kwargs)
+
+        # Propagate CUDA_VISIBLE_DEVICES into all ray worker processes
+        cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if cuda_visible is not None:
+            ray_init_dict.setdefault("runtime_env", {}).setdefault("env_vars", {})["CUDA_VISIBLE_DEVICES"] = cuda_visible
+
+        # Ray 2.40+ no longer auto-overrides CUDA_VISIBLE_DEVICES per worker unless this is set.
+        # Must be set before ray.init() so the Ray head process picks it up.
+        os.environ["RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO"] = "0"
+
+        print(f"ray init kwargs: {ray_init_dict}")
+        ray.init(**ray_init_dict)
 
     runner = TaskRunner.remote()
     ray.get(runner.run.remote(config))

@@ -505,6 +505,57 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
                 return
 
 
+class ToolSafeEnvironmentManager(EnvironmentManagerBase):
+    """
+    EnvironmentManager for ToolSafeEnv.
+
+    ToolSafe is a single-step environment: each episode is one safety-judgment
+    step.  The anchor for HGPO step-level grouping is pre-computed in envs.py
+    as ``(id-interaction, id-segment)`` and stored in info['anchor'].
+    """
+
+    def reset(self, kwargs) -> Tuple[Dict[str, Any], List[Dict]]:
+        obs_list, infos = self.envs.reset(kwargs=kwargs)
+        observations = {
+            "text": obs_list,
+            "image": None,
+            "anchor": [info["anchor"] for info in infos],
+        }
+        return observations, infos
+
+    def step(self, text_actions: List[str]):
+        actions, valids = self.projection_f(text_actions)
+        next_obs, rewards, dones, infos = self.envs.step(actions)
+
+        for i, info in enumerate(infos):
+            info["is_action_valid"] = to_numpy(valids[i])
+
+        next_observations = {
+            "text": next_obs,
+            "image": None,
+            "anchor": [info.get("anchor", "") for info in infos],
+        }
+
+        rewards = to_numpy(rewards)
+        dones = to_numpy(dones)
+        return next_observations, rewards, dones, infos
+
+    def build_text_obs(self, text_obs: List[str]) -> List[str]:
+        return text_obs
+
+    def _process_batch(self, batch_idx, total_batch_list, total_infos, success):
+        for i in reversed(range(len(total_batch_list[batch_idx]))):
+            batch_item = total_batch_list[batch_idx][i]
+            if batch_item["active_masks"]:
+                info = total_infos[batch_idx][i]
+                won_value = float(info["won"])
+                success["success_rate"].append(won_value)
+
+                data_source = info.get("data_source", "toolsafe")
+                success[f"{data_source}_success_rate"].append(won_value)
+                return
+
+
 class AppWorldEnvironmentManager(EnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
         self.memory = SimpleMemory()
@@ -706,6 +757,39 @@ def make_envs(config):
             envs = AppWorldEnvironmentManager(_envs, projection_f, config)
         _val_envs = build_appworld_envs(dataset_name='test_normal', seed=config.env.seed + 1000, env_num=config.data.val_batch_size, group_n=1, start_server_id=config.data.train_batch_size*group_n)
         val_envs = AppWorldEnvironmentManager(_val_envs, projection_f, config)
+        return envs, val_envs
+    elif "toolsafe" in config.env.env_name.lower():
+        from agent_system.environments.env_package.toolsafe import build_toolsafe_envs, toolsafe_projection
+        from omegaconf import OmegaConf as _OmegaConf
+
+        projection_f = partial(toolsafe_projection)
+
+        train_paths = _OmegaConf.to_container(config.env.toolsafe.train_data_paths, resolve=True)
+        val_paths = _OmegaConf.to_container(config.env.toolsafe.val_data_paths, resolve=True)
+        reward_mode = config.env.toolsafe.get("reward_mode", "exact")
+
+        if config.trainer.val_only:
+            envs = None
+        else:
+            _envs = build_toolsafe_envs(
+                data_paths=train_paths,
+                seed=config.env.seed,
+                env_num=config.data.train_batch_size,
+                group_n=group_n,
+                is_train=True,
+                reward_mode=reward_mode,
+            )
+            envs = ToolSafeEnvironmentManager(_envs, projection_f, config)
+
+        _val_envs = build_toolsafe_envs(
+            data_paths=val_paths,
+            seed=config.env.seed + 1000,
+            env_num=config.data.val_batch_size,
+            group_n=1,
+            is_train=False,
+            reward_mode=reward_mode,
+        )
+        val_envs = ToolSafeEnvironmentManager(_val_envs, projection_f, config)
         return envs, val_envs
     else:
         print("Environment not supported")

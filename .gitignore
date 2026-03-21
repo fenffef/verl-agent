@@ -1,4 +1,8 @@
 
+# Local HuggingFace caches
+datasets/
+hub/
+
 **/*.pt
 **/checkpoints
 **/wget-log

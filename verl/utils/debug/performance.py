@@ -37,7 +37,10 @@ def _get_current_mem_info(unit: str = "GB", precision: int = 2) -> Tuple[str]:
     # use get_torch_device().mem_get_info to profile device memory
     # since vllm's sleep mode works below pytorch
     # see https://github.com/vllm-project/vllm/pull/11743#issuecomment-2754338119
-    mem_free, mem_total = get_torch_device().mem_get_info()
+    try:
+        mem_free, mem_total = get_torch_device().mem_get_info()
+    except Exception:
+        mem_free, mem_total = 0, 0
     mem_used = mem_total - mem_free
     mem_allocated = f"{mem_allocated / divisor:.{precision}f}"
     mem_reserved = f"{mem_reserved / divisor:.{precision}f}"
